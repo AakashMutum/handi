@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.IO;
 using System.Reflection;
 using System.Runtime.Versioning;
@@ -39,7 +38,7 @@ namespace Handi
         private readonly Dictionary<IntPtr, Tracker> trackers = new Dictionary<IntPtr, Tracker>();
         private readonly Native.WinEventProc onEvent; // Kept alive for the hooks.
         private readonly NotifyIcon tray = new NotifyIcon();
-        private readonly MenuItem pause;
+        private readonly MenuItem pause, startup;
         private IntPtr showHook, frontHook;
 
         public App(List<string> folders)
@@ -47,8 +46,10 @@ namespace Handi
             this.folders = folders;
             onEvent = OnEvent;
             pause = new MenuItem("Pause", delegate { SetPaused(!pause.Checked); });
-            tray.ContextMenu = new ContextMenu(new MenuItem[] { pause, new MenuItem("Quit", delegate { ExitThread(); }) });
-            tray.Icon = MakeIcon();
+            startup = new MenuItem("Start with Windows", delegate { Startup.Enabled = !startup.Checked; });
+            tray.ContextMenu = new ContextMenu(new MenuItem[] { pause, startup, new MenuItem("Quit", delegate { ExitThread(); }) });
+            tray.ContextMenu.Popup += delegate { startup.Checked = Startup.Enabled; };
+            tray.Icon = new Icon(typeof(App).Assembly.GetManifestResourceStream("handi.ico"), SystemInformation.SmallIconSize);
             tray.Visible = true;
             SetPaused(false);
         }
@@ -107,28 +108,6 @@ namespace Handi
         {
             trackers.Remove(t.Window);
             t.Dispose();
-        }
-
-        private static Icon MakeIcon()
-        {
-            int s = SystemInformation.SmallIconSize.Width;
-            using (Bitmap b = new Bitmap(s, s))
-            {
-                using (Graphics g = Graphics.FromImage(b))
-                using (SolidBrush blue = new SolidBrush(Color.FromArgb(0, 120, 212)))
-                {
-                    float u = s / 16f;
-                    g.FillRectangle(blue, 1 * u, 1 * u, 14 * u, 14 * u);
-                    for (int i = 0; i < 3; i++)
-                    {
-                        g.FillRectangle(Brushes.White, 3 * u, (3 + i * 4) * u, 2 * u, 2 * u);
-                        g.FillRectangle(Brushes.White, 7 * u, (3 + i * 4) * u, 6 * u, 2 * u);
-                    }
-                }
-                IntPtr h = b.GetHicon();
-                try { using (Icon i = Icon.FromHandle(h)) return (Icon)i.Clone(); }
-                finally { Native.DestroyIcon(h); }
-            }
         }
 
         protected override void ExitThreadCore()

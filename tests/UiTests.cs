@@ -14,6 +14,8 @@ using System.Windows.Forms;
 //   dump   print the controls of each kind of dialog
 //   clicks real clicks on the strip: <strip exe> [count, 60 if left out]
 //   app    a real program: <strip exe> <name> <exe> <arguments>
+//   tray   pause, start with Windows and quit from the tray menu: <strip exe>
+//   word   Word's Open and Insert Picture dialogs: <strip exe>
 //   real   strip shows with the real folders
 //   behave other dialogs, placement, focus, file type changes
 internal static class UiTests
@@ -46,6 +48,7 @@ internal static class UiTests
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
     [DllImport("user32.dll")] static extern void mouse_event(uint f, int x, int y, uint d, IntPtr e);
+    [DllImport("user32.dll")] static extern int GetGuiResources(IntPtr p, int kind);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int s);
 
     static string Class(IntPtr h) { var s = new StringBuilder(256); GetClassName(h, s, 256); return s.ToString(); }
@@ -296,7 +299,7 @@ internal static class UiTests
             app.WaitForInputIdle(5000); Thread.Sleep(1500);
             app.Refresh();
             Console.WriteLine("idle before use: private {0:N1} MB, working set {1:N1} MB", app.PrivateMemorySize64 / 1048576.0, app.WorkingSet64 / 1048576.0);
-            if (mode == "clicks") Clicks(count); else Behaviour(app);
+            if (mode == "clicks") Clicks(count, app); else Behaviour(app);
             Thread.Sleep(4000);
             app.Refresh(); TimeSpan c0 = app.TotalProcessorTime; Thread.Sleep(5000); app.Refresh();
             Console.WriteLine("idle after use: private {0:N1} MB, working set {1:N1} MB, handles {2}, cpu in 5 s {3:N0} ms", app.PrivateMemorySize64 / 1048576.0, app.WorkingSet64 / 1048576.0, app.HandleCount, (app.TotalProcessorTime - c0).TotalMilliseconds);
@@ -306,12 +309,17 @@ internal static class UiTests
         Console.WriteLine("failed checks: " + fails);
     }
 
-    static void Clicks(int count)
+    static void Clicks(int count, Process app)
     {
         int good = 0, wrong = 0, cancelled = 0, freeze = 0, noStrip = 0, blocked = 0, focus = 0;
         var toStrip = new List<double>(); var toClose = new List<double>();
         for (int n = 0; n < count; n++)
         {
+            if (n > 0 && n % 25 == 0)
+            {
+                app.Refresh();
+                Console.WriteLine("after {0} dialogs: private {1:N1} MB, handles {2}, gdi {3}, user {4}", n, app.PrivateMemorySize64 / 1048576.0, app.HandleCount, GetGuiResources(app.Handle, 0), GetGuiResources(app.Handle, 1));
+            }
             string kind = new[] { "open", "multi", "images" }[n % 3];
             var list = kind == "images" ? expected.Where(p => p.EndsWith(".png") || p.EndsWith(".jpg")).Take(6).ToList() : expected.Take(6).ToList();
             int row = (n / 3) % list.Count;
@@ -341,6 +349,50 @@ internal static class UiTests
         if (toStrip.Count > 0) Console.WriteLine("dialog to strip ms: median {0:N0}, p95 {1:N0}, max {2:N0}", toStrip[toStrip.Count / 2], toStrip[(int)(toStrip.Count * .95)], toStrip.Last());
         if (toClose.Count > 0) Console.WriteLine("click to closed ms: median {0:N0}, max {1:N0}", toClose[toClose.Count / 2], toClose.Last());
         if (good != count) fails++;
+    }
+
+    // ---- Tray menu ----
+    [DllImport("user32.dll")] static extern bool GetMenuItemRect(IntPtr h, IntPtr menu, uint i, out RECT r);
+
+    // Asks the tray icon for its menu the way the taskbar does, then clicks the item.
+    static void TrayClick(uint item)
+    {
+        EnumWindows((h, l) => { if (Pid(h) == stripPid && !IsWindowVisible(h)) PostMessage(h, 0x800, IntPtr.Zero, new IntPtr(0x205)); return true; }, IntPtr.Zero);
+        IntPtr m = IntPtr.Zero; RECT r = new RECT();
+        bool open = WaitFor(() => (m = FindTop(h => Pid(h) == stripPid && Class(h) == "#32768")) != IntPtr.Zero, 3000);
+        Thread.Sleep(300);
+        open = open && GetMenuItemRect(IntPtr.Zero, SendMessage(m, 0x1E1, IntPtr.Zero, IntPtr.Zero), item, out r) && Click(new Point((r.L + r.R) / 2, (r.T + r.B) / 2), m);
+        if (!open) Check("tray menu item " + item, false, "could not click it");
+        WaitFor(() => !IsWindow(m), 1500); Thread.Sleep(200);
+    }
+
+    static object RunValue() { return Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run", "handi", null); }
+
+    static void Tray(string exe)
+    {
+        if (RunValue() != null) { Check("no start entry before the test", false, "left alone, remove it first"); return; }
+        var app = Process.Start(new ProcessStartInfo(exe, "--watch \"" + down + "\"") { UseShellExecute = false });
+        stripPid = (uint)app.Id;
+        try
+        {
+            app.WaitForInputIdle(5000); Thread.Sleep(800);
+            TrayClick(0);
+            var o = Open("open"); WaitFor(() => MyDialog() != IntPtr.Zero, 8000);
+            Check("paused: no strip", !WaitFor(() => Strip() != IntPtr.Zero, 2500), "");
+            TrayClick(0);
+            Check("resumed: strip on the dialog that is already open", WaitFor(() => Strip() != IntPtr.Zero, 2500), "");
+            TrayClick(0);
+            Check("paused again: strip goes away, dialog stays", WaitFor(() => Strip() == IntPtr.Zero, 1500) && MyDialog() != IntPtr.Zero, "");
+            TrayClick(0);
+            Cancel(o);
+            TrayClick(1);
+            Check("start with Windows on", ("\"" + exe + "\"").Equals(RunValue()), "");
+            TrayClick(1);
+            Check("start with Windows off again", RunValue() == null, "");
+            TrayClick(2);
+            Check("quit ends the program", app.WaitForExit(3000) && app.ExitCode == 0, "");
+        }
+        finally { if (!app.HasExited) { app.Kill(); app.WaitForExit(3000); } }
     }
 
     // ---- Real apps ----
@@ -405,6 +457,71 @@ internal static class UiTests
             if (main != IntPtr.Zero) PostMessage(main, 0x10, IntPtr.Zero, IntPtr.Zero);
             if (!p.WaitForExit(6000)) { Console.WriteLine(name + " had to be ended"); p.Kill(); }
             strip.Kill(); strip.WaitForExit(3000);
+        }
+    }
+
+    // ---- Word ----
+    static object Get(object o, string name, params object[] args) { return o.GetType().InvokeMember(name, System.Reflection.BindingFlags.GetProperty | System.Reflection.BindingFlags.InvokeMethod, null, o, args); }
+    static void Set(object o, string name, object value) { o.GetType().InvokeMember(name, System.Reflection.BindingFlags.SetProperty, null, o, new[] { value }); }
+
+    // Word's own Open and Insert Picture dialogs. Needs Word installed and not running.
+    static void Word(string exe)
+    {
+        if (Process.GetProcessesByName("WINWORD").Length > 0) { Check("Word is closed before the test", false, ""); return; }
+        string doc = Path.Combine(down, "handi word test.docx");
+        var strip = Process.Start(new ProcessStartInfo(exe, "--watch \"" + down + "\" --watch \"" + shots + "\"") { UseShellExecute = false });
+        stripPid = (uint)strip.Id;
+        object word = Activator.CreateInstance(Type.GetTypeFromProgID("Word.Application"));
+        try
+        {
+            Set(word, "Visible", true); Set(word, "DisplayAlerts", 0);
+            object docs = Get(word, "Documents"), missing = Type.Missing, d1 = Get(docs, "Add");
+            if (File.Exists(doc)) File.Delete(doc);
+            Get(d1, "SaveAs2", doc, 16, missing, missing, false); // not in Word's recent list
+            Get(d1, "Close", 0);
+            foreach (int dialog in new[] { 80, 163 }) // Open, Insert Picture
+            {
+                string name = dialog == 80 ? "Word Open" : "Word Insert Picture";
+                if (dialog == 163)
+                {
+                    // Browse dialogs can list every type, so make sure the newest file is a picture.
+                    Get(Get(word, "ActiveDocument"), "Close", 0);
+                    File.SetCreationTimeUtc(doc, DateTime.UtcNow.AddDays(-30)); File.SetLastWriteTimeUtc(doc, DateTime.UtcNow.AddDays(-30));
+                    Get(docs, "Add");
+                }
+                Get(word, "Activate");
+                bool shown = false, clicked = false; double ms = 0;
+                var t = new Thread(() =>
+                {
+                    IntPtr d = IntPtr.Zero, s = IntPtr.Zero;
+                    if (!WaitFor(() => (d = FindTop(h => Class(h) == "#32770" && Process.GetProcessById((int)Pid(h)).ProcessName == "WINWORD")) != IntPtr.Zero, 15000)) return;
+                    SetForegroundWindow(d); // Word was started from here, so its windows open behind the backdrop
+                    var w = Stopwatch.StartNew();
+                    shown = WaitFor(() => (s = Strip()) != IntPtr.Zero, 5000); ms = w.Elapsed.TotalMilliseconds;
+                    Thread.Sleep(1200);
+                    if (shown) { Rectangle r = Frame(s); clicked = Click(new Point(r.Left + r.Width / 2, r.Top + 30), s); }
+                    if (!WaitFor(() => !IsWindow(d) || !IsWindowVisible(d), 5000)) { clicked = false; PostMessage(d, 0x111, new IntPtr(2), IntPtr.Zero); }
+                });
+                t.IsBackground = true; t.Start();
+                Get(Get(word, "Dialogs", dialog), "Show");
+                t.Join(20000);
+                object active = (int)Get(docs, "Count") > 0 ? Get(word, "ActiveDocument") : null;
+                bool right = active != null && (dialog == 80 ? string.Equals((string)Get(active, "FullName"), doc, StringComparison.OrdinalIgnoreCase)
+                    : (int)Get(Get(active, "InlineShapes"), "Count") == 1);
+                Check(name, shown && clicked && right, "strip after " + ms.ToString("N0") + " ms, clicked " + clicked + ", right file " + right);
+            }
+            object recent = Get(word, "RecentFiles");
+            for (int i = (int)Get(recent, "Count"); i > 0; i--)
+            {
+                object r = Get(recent, "Item", i);
+                if ((string)Get(r, "Name") == Path.GetFileName(doc)) Get(r, "Delete");
+            }
+        }
+        finally
+        {
+            Get(word, "Quit", 0); Marshal.FinalReleaseComObject(word);
+            strip.Kill(); strip.WaitForExit(3000);
+            File.Delete(doc);
         }
     }
 
@@ -494,6 +611,8 @@ internal static class UiTests
                     Console.WriteLine("backdrop in front: " + (GetForegroundWindow() == h));
                     if (a[1] == "dump") foreach (string k in new[] { "open", "multi", "save", "folder", "oldopen", "oldsave" }) Dump(k);
                     else if (a[1] == "app") RealApp(a[3], a[4], a.Length > 5 ? a[5] : "", Path.GetFullPath(a[2]));
+                    else if (a[1] == "tray") Tray(Path.GetFullPath(a[2]));
+                    else if (a[1] == "word") Word(Path.GetFullPath(a[2]));
                     else if (a[1] == "real") RealFolders(Path.GetFullPath(a[2]));
                     else Run(Path.GetFullPath(a[2]), a[1], a.Length > 3 ? int.Parse(a[3]) : 60);
                 }

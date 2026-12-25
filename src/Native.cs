@@ -86,8 +86,6 @@ namespace Handi
         public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
         [DllImport("gdi32.dll")]
         public static extern bool DeleteObject(IntPtr obj);
-        [DllImport("user32.dll")]
-        public static extern bool DestroyIcon(IntPtr icon);
 
         [DllImport("kernel32.dll")]
         private static extern IntPtr OpenProcess(uint access, bool inherit, uint id);
