@@ -575,7 +575,9 @@ internal static class UiTests
         }
         {
             var o = Open("images"); IntPtr d = IntPtr.Zero, s = IntPtr.Zero;
-            WaitFor(() => (d = MyDialog()) != IntPtr.Zero && (s = Strip()) != IntPtr.Zero, 5000); Thread.Sleep(500);
+            WaitFor(() => (d = MyDialog()) != IntPtr.Zero && (s = Strip()) != IntPtr.Zero, 5000);
+            SetWindowPos(d, IntPtr.Zero, 10, 10, 680, 480, 0x14); // narrow, so the strip is a column on small screens too
+            Thread.Sleep(900);
             int h1 = Frame(s).Height;
             IntPtr combo = IntPtr.Zero;
             EnumChildWindows(d, (h, l) => { if (GetDlgCtrlID(h) == 1136 && Class(h) == "ComboBox") combo = h; return true; }, IntPtr.Zero);
