@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: ./build.ps1
+
+      - name: Unit tests
+        run: dist\unit-tests.exe
+
+      - name: Dialog tests on the runner's desktop
+        run: dist\ui-tests.exe tests\data\files behave dist\handi.exe
+
+      - name: Tray menu tests
+        run: dist\ui-tests.exe tests\data\files tray dist\handi.exe
