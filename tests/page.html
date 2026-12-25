@@ -1,0 +1,12 @@
+<!doctype html><meta charset="utf-8"><title>READY 0</title>
+<style>body{margin:0;height:100vh;display:flex;flex-direction:column}label{flex:1;display:flex;align-items:center;justify-content:center;font:20px Segoe UI;border-bottom:1px solid #999}input{display:none}</style>
+<label>Any file<input type="file"></label>
+<label>Several files<input type="file" multiple></label>
+<label>Pictures<input type="file" accept=".png,.jpg"></label>
+<script>
+let n = 0;
+document.querySelectorAll('input').forEach(i => {
+  i.onchange = () => { document.title = 'READY ' + (++n) + ' ' + i.files[0].name; i.value = ''; };
+  i.oncancel = () => { document.title = 'READY ' + (++n) + ' CANCELLED'; };
+});
+</script>
